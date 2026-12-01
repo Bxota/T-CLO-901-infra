@@ -1,0 +1,40 @@
+name: Post-deployment check (public side)
+
+on:
+  workflow_run:
+    workflows: [Pin platform release]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      wait_minutes:
+        description: Minutes to wait before checking
+        required: false
+        type: number
+        default: 0
+
+permissions:
+  contents: read
+
+jobs:
+  exposure-outside:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      # After a pin: root polls Git every 3 minutes, then platform syncs wave by wave.
+      WAIT_MINUTES: ${{ github.event_name == 'workflow_run' && '10' || inputs.wait_minutes }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Wait for Argo CD to reconcile the pinned tag
+        if: env.WAIT_MINUTES != '0'
+        run: sleep "$(( ${WAIT_MINUTES:-0} * 60 ))"
+      - name: check-exposure.sh outside (a GitHub runner is not on the tailnet)
+        run: |
+          status=1
+          for attempt in 1 2 3; do
+            if scripts/check-exposure.sh outside > exposure.txt 2>&1; then status=0; break; fi
+            if [ "$attempt" -lt 3 ]; then sleep 60; fi
+          done
+          cat exposure.txt
+          { echo '## Exposure from outside the tailnet'; echo; echo '```'; cat exposure.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
