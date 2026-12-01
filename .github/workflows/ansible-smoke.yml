@@ -1,0 +1,58 @@
+name: Ansible provisioning smoke test
+
+on:
+  pull_request:
+    paths:
+      - playbooks/server.yml
+      - tests/fixtures/tailscale-stub.sh
+      - tests/fixtures/tailscaled.service
+      - .github/workflows/ansible-smoke.yml
+  schedule:
+    - cron: '41 5 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  server-play:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+      - name: Install Ansible
+        run: python3 -m pip install ansible-core==2.20.11
+      - name: Stand in for Tailscale (no tailnet from a runner)
+        run: |
+          sudo install -m 0755 tests/fixtures/tailscale-stub.sh /usr/bin/tailscale
+          sudo install -m 0644 tests/fixtures/tailscaled.service /etc/systemd/system/tailscaled.service
+          sudo systemctl daemon-reload
+      - name: Provision the control plane (first run)
+        run: ansible-playbook playbooks/server.yml -e nfs_client_package=nfs-common
+      - name: Check the node
+        run: |
+          set -euo pipefail
+          k() { sudo k3s kubectl "$@"; }
+          k get nodes -o wide
+          # grep without -q: reading all input avoids a SIGPIPE failure under pipefail.
+          k get nodes -o jsonpath='{range .items[*].spec.taints[*]}{.key}:{.effect}{"\n"}{end}' \
+            | grep -x 'node-role.kubernetes.io/control-plane:NoSchedule' >/dev/null
+          if k -n kube-system get deploy,daemonset -o name | grep -E 'traefik|svclb'; then
+            echo "::error::Traefik or servicelb is running although server.yml disables them"
+            exit 1
+          fi
+          sudo journalctl -u k3s --no-pager | grep -- '--oidc-issuer-url=https://dex.bxota.com' >/dev/null \
+            || { echo "::error::kube-apiserver did not get the OIDC flags from config.yaml"; exit 1; }
+          k get --raw='/readyz?verbose' | tail -1
+      - name: Replay the play (must change nothing)
+        run: |
+          set -euo pipefail
+          ansible-playbook playbooks/server.yml -e nfs_client_package=nfs-common | tee second-run.log
+          grep -qE '^localhost +: .* changed=0 +unreachable=0 +failed=0' second-run.log \
+            || { echo "::error::the second run of server.yml changed something"; exit 1; }
+      - name: k3s logs
+        if: failure()
+        run: sudo journalctl -u k3s --no-pager | tail -n 200

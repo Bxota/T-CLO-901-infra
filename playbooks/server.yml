@@ -10,6 +10,8 @@
   vars:
     tailscale_hostname: kube-1
     oidc_issuer_url: https://dex.bxota.com
+    # Amazon Linux 2023; the CI smoke test on Ubuntu passes nfs-common.
+    nfs_client_package: nfs-utils
   handlers:
     - name: Restart k3s
       ansible.builtin.systemd:
@@ -17,8 +19,8 @@
         state: restarted
   tasks:
     - name: Install NFS client packages (needed for the shared EFS mount)
-      ansible.builtin.dnf:
-        name: nfs-utils
+      ansible.builtin.package:
+        name: "{{ nfs_client_package }}"
         state: present
 
     - name: Install Tailscale

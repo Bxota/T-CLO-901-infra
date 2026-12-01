@@ -1,0 +1,10 @@
+# Stand-in for tailscaled in the Ansible smoke test: playbooks/server.yml
+# starts and enables the unit, nothing talks to it.
+[Unit]
+Description=tailscaled stand-in for the Ansible smoke test
+
+[Service]
+ExecStart=/bin/sleep infinity
+
+[Install]
+WantedBy=multi-user.target
