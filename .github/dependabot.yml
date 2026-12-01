@@ -1,0 +1,17 @@
+version: 2
+updates:
+  # Actions are pinned by commit SHA with the version in a comment;
+  # Dependabot bumps both.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    groups:
+      # Minor and patch bumps in one PR; each major bump gets its own.
+      github-actions:
+        patterns: ['*']
+        update-types: [minor, patch]
+    commit-message:
+      prefix: ci
+      include: scope
