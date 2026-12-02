@@ -31,7 +31,10 @@ jobs:
           sudo install -m 0644 tests/fixtures/tailscaled.service /etc/systemd/system/tailscaled.service
           sudo systemctl daemon-reload
       - name: Provision the control plane (first run)
-        run: ansible-playbook playbooks/server.yml -e nfs_client_package=nfs-common
+        # server.yml installs nfs-common through apt: refresh the image's package lists first.
+        run: |
+          sudo apt-get update -q
+          ansible-playbook playbooks/server.yml -e nfs_client_package=nfs-common
       - name: Check the node
         run: |
           set -euo pipefail

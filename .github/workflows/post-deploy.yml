@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       wait_minutes:
-        description: Minutes to wait before checking
+        description: Minutes to wait before checking (whole number, 0 to 15)
         required: false
         type: number
         default: 0
@@ -27,7 +27,14 @@ jobs:
       - uses: actions/checkout@v4
       - name: Wait for Argo CD to reconcile the pinned tag
         if: env.WAIT_MINUTES != '0'
-        run: sleep "$(( ${WAIT_MINUTES:-0} * 60 ))"
+        # At most 15: the wait plus up to ~7 minutes of checks fit in timeout-minutes.
+        run: |
+          minutes=${WAIT_MINUTES:-0}
+          if ! [[ $minutes =~ ^[0-9]+$ ]] || [ "$minutes" -gt 15 ]; then
+            echo "::error::wait_minutes must be a whole number from 0 to 15, got '$minutes'"
+            exit 1
+          fi
+          sleep "$((minutes * 60))"
       - name: check-exposure.sh outside (a GitHub runner is not on the tailnet)
         run: |
           status=1
