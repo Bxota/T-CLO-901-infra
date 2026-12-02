@@ -107,10 +107,10 @@ The subject requires a cluster that can be torn down and rebuilt with Ansible. `
 3. runs `server.yml` with `-e nfs_client_package=nfs-common` (the Ubuntu name of `nfs-utils`);
 4. checks that the single node is `Ready` and carries `node-role.kubernetes.io/control-plane:NoSchedule`, that kube-apiserver started with the OIDC flags from `config.yaml`, and that `/readyz` passes;
 5. checks that Traefik and servicelb stay disabled. Looking for their workloads right after the play proves nothing: with Traefik enabled, k3s first writes a manifest and a HelmChart, and the Deployment only appears about 20 seconds after the node is Ready. servicelb creates nothing until a `LoadBalancer` Service exists. So the step:
-   - fails if `/var/lib/rancher/k3s/server/manifests/traefik.yaml` exists (written before the node is Ready) or if the `traefik` HelmChart exists;
+   - waits up to 60 seconds for `/var/lib/rancher/k3s/server/manifests/traefik.yaml` to disappear, and fails if it does not. k3s writes every bundled manifest at startup, Traefik's included, then deletes the disabled ones a few seconds later (about 4 s after the node is Ready on k3s v1.37.2); an enabled Traefik keeps its file. Checking for the file once, right after the play, fails on a correct cluster: that is what happened on the first run of this step on pull request #60. It then fails if the `traefik` HelmChart exists;
    - creates a `LoadBalancer` Service and fails if, within 30 seconds, an `svclb-*` DaemonSet appears or the Service gets an ingress address, then deletes it before the replay.
 
-   Both checks were run against k3s v1.37.2 in Docker: they pass with the play's settings, and fail when Traefik (1 s after Ready) or servicelb (3 s) is re-enabled;
+   The step was run, as written, on fresh k3s v1.37.2 containers started with the play's own `config.yaml` and checked as soon as the node was Ready: it passes with the play's settings, fails after the 60-second wait when Traefik is re-enabled, and fails within 6 seconds when servicelb is re-enabled;
 6. replays the play and fails unless the recap says `changed=0`: the idempotency promised in the README.
 
 On failure, the last 200 lines of the k3s journal are printed.
