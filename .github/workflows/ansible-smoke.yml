@@ -40,13 +40,33 @@ jobs:
           # grep without -q: reading all input avoids a SIGPIPE failure under pipefail.
           k get nodes -o jsonpath='{range .items[*].spec.taints[*]}{.key}:{.effect}{"\n"}{end}' \
             | grep -x 'node-role.kubernetes.io/control-plane:NoSchedule' >/dev/null
-          if k -n kube-system get deploy,daemonset -o name | grep -E 'traefik|svclb'; then
-            echo "::error::Traefik or servicelb is running although server.yml disables them"
-            exit 1
-          fi
           sudo journalctl -u k3s --no-pager | grep -- '--oidc-issuer-url=https://dex.bxota.com' >/dev/null \
             || { echo "::error::kube-apiserver did not get the OIDC flags from config.yaml"; exit 1; }
           k get --raw='/readyz?verbose' | tail -1
+      - name: Check that Traefik and servicelb stay disabled
+        run: |
+          set -euo pipefail
+          k() { sudo k3s kubectl "$@"; }
+          # k3s writes the Traefik manifest before the node is Ready; the
+          # HelmChart follows, the Deployment only ~20 s later (helm-install Job).
+          if sudo test -e /var/lib/rancher/k3s/server/manifests/traefik.yaml; then
+            echo "::error::k3s wrote the Traefik manifest although server.yml disables Traefik"
+            exit 1
+          fi
+          chart=$(k -n kube-system get helmchart traefik --ignore-not-found -o name)
+          [ -z "$chart" ] || { echo "::error::HelmChart traefik exists although server.yml disables Traefik"; exit 1; }
+          # servicelb only acts on a LoadBalancer Service, within seconds.
+          k -n default create service loadbalancer smoke-lb --tcp=80:80
+          for _ in $(seq 15); do
+            ds=$(k -n kube-system get daemonset -o name)
+            ingress=$(k -n default get service smoke-lb -o jsonpath='{.status.loadBalancer.ingress}')
+            if [[ $ds == *svclb-smoke-lb* || -n $ingress ]]; then
+              echo "::error::servicelb handled a LoadBalancer Service although server.yml disables it"
+              exit 1
+            fi
+            sleep 2
+          done
+          k -n default delete service smoke-lb
       - name: Replay the play (must change nothing)
         run: |
           set -euo pipefail
