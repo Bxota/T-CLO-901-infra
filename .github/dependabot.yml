@@ -7,6 +7,9 @@ updates:
     schedule:
       interval: weekly
       day: monday
+    # Leave time for a hijacked release to be caught (GHSA-69fq-xp46-6x23).
+    cooldown:
+      default-days: 7
     groups:
       # Minor and patch bumps in one PR; each major bump gets its own.
       github-actions:

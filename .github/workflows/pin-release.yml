@@ -8,6 +8,9 @@ concurrency:
   group: pin-main
   cancel-in-progress: false
 
+permissions:
+  contents: read
+
 jobs:
   pin:
     runs-on: ubuntu-latest

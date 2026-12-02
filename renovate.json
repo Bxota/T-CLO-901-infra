@@ -5,5 +5,7 @@
   "argocd": {
     "managerFilePatterns": ["/^platform/.+\\.application\\.yaml$/"]
   },
-  "schedule": ["before 6am on monday"]
+  "schedule": ["before 6am on monday"],
+  "minimumReleaseAge": "7 days",
+  "minimumReleaseAgeBehaviour": "timestamp-optional"
 }
