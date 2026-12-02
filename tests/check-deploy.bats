@@ -14,7 +14,7 @@ while [ $# -gt 0 ]; do [ "$1" = application ] && app=$2; shift; done
 f="$FAKE_APPS/$app"
 [ -f "$f" ] || { echo "applications.argoproj.io \"$app\" not found" >&2; exit 1; }
 head -1 "$f"
-if [ "$(wc -l < "$f")" -gt 1 ]; then sed -i 1d "$f"; fi
+if [ "$(wc -l < "$f")" -gt 1 ]; then sed -i.bak 1d "$f"; fi
 EOF
   cat > "$bin/curl" <<'EOF'
 #!/usr/bin/env bash
@@ -84,7 +84,7 @@ healthy_apps() {
 
 @test "fails when the exposure check from the tailnet fails" {
   healthy_apps
-  sed -i '/^dex.bxota.com /d' "$FAKE_CURL_MAP"
+  sed -i.bak '/^dex.bxota.com /d' "$FAKE_CURL_MAP"
   run bash "$script" "$tag"
   [ "$status" -eq 1 ]
   [[ "$output" == *"FAIL: dex.bxota.com answered 000"* ]]

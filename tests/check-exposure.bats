@@ -48,7 +48,7 @@ healthy_inside() {
 
 @test "outside fails when the public IP serves an internal name" {
   healthy_outside
-  sed -i 's/^dex.bxota.com forced 404$/dex.bxota.com forced 200/' "$FAKE_CURL_MAP"
+  sed -i.bak 's/^dex.bxota.com forced 404$/dex.bxota.com forced 200/' "$FAKE_CURL_MAP"
   run bash "$script" outside
   [ "$status" -eq 1 ]
   [[ "$output" == *"FAIL: dex.bxota.com served on 15.224.195.86 with 200"* ]]
@@ -56,7 +56,7 @@ healthy_inside() {
 
 @test "outside fails when the app is down" {
   healthy_outside
-  sed -i 's/^app.bxota.com direct 200$/app.bxota.com direct 503/' "$FAKE_CURL_MAP"
+  sed -i.bak 's/^app.bxota.com direct 200$/app.bxota.com direct 503/' "$FAKE_CURL_MAP"
   run bash "$script" outside
   [ "$status" -eq 1 ]
   [[ "$output" == *"FAIL: app.bxota.com answered 503, expected 200"* ]]
@@ -70,7 +70,7 @@ healthy_inside() {
 
 @test "inside fails when an internal name has no answer or a 5xx" {
   healthy_inside
-  sed -i -e '/^dex.bxota.com /d' -e 's/^keycloak.bxota.com direct 302$/keycloak.bxota.com direct 502/' "$FAKE_CURL_MAP"
+  sed -i.bak -e '/^dex.bxota.com /d' -e 's/^keycloak.bxota.com direct 302$/keycloak.bxota.com direct 502/' "$FAKE_CURL_MAP"
   run bash "$script" inside
   [ "$status" -eq 1 ]
   [[ "$output" == *"FAIL: dex.bxota.com answered 000"* ]]
