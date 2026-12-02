@@ -63,6 +63,8 @@ A tag can be moved to other code; a commit SHA cannot. This is what made the Mar
 
 `.github/dependabot.yml` checks the `github-actions` ecosystem every Monday. Minor and patch bumps arrive grouped in one pull request; each major bump gets its own. Dependabot rewrites the SHA and the version comment together. Commits are titled `ci(deps): …`.
 
+A new release is only proposed once it is 7 days old (`cooldown.default-days`; GitHub Actions supports no per-semver cooldown). A hijacked tag, like the Trivy one in March 2026, is usually caught and pulled within that window. Security updates skip the cooldown.
+
 A Dependabot pull request runs `lint.yml` and `security-scan.yml` like any other. Read the action's release notes before merging a major bump.
 
 ### Renovate (Helm charts in Argo CD Applications)
@@ -71,7 +73,8 @@ Dependabot cannot read Argo CD Applications, so `renovate.json` covers the upstr
 
 - scope: `platform/**/*.application.yaml`, which is the ten upstream charts (Dex, Keycloak, Envoy Gateway, cert-manager, IONOS webhook, kube-prometheus-stack, Loki, Alloy, Headlamp, Sealed Secrets);
 - out of scope on purpose: `platform/apps/` (the `platform` tag belongs to `pin-release`, the app chart ranges follow the app repo releases) and `argocd/apps/root.yaml`;
-- schedule: Monday before 06:00, Conventional Commit titles (`chore(deps): update helm release …`).
+- schedule: Monday before 06:00, Conventional Commit titles (`chore(deps): update helm release …`);
+- quarantine: `minimumReleaseAge: 7 days`, like the Dependabot cooldown. It needs a release date: the Helm repositories and Docker Hub publish one, quay.io does not. `minimumReleaseAgeBehaviour: timestamp-optional` lets cert-manager (`quay.io/jetstack/charts`) through without the wait instead of holding it forever.
 
 Renovate stays inactive until the [Renovate GitHub App](https://github.com/apps/renovate) is installed on the repository by an owner. `renovate.json` is already on `main`, so there is no onboarding PR: Renovate opens update PRs and the "Dependency Dashboard" issue directly.
 
@@ -102,8 +105,13 @@ The subject requires a cluster that can be torn down and rebuilt with Ansible. `
    - `tailscale-stub.sh` becomes `/usr/bin/tailscale`. It reports `BackendState: Running` and the tailnet IP `100.64.0.1`, so the play skips both the install script and `tailscale up`;
    - `tailscaled.service` is a unit that only sleeps, so "Start tailscaled" has something to start;
 3. runs `server.yml` with `-e nfs_client_package=nfs-common` (the Ubuntu name of `nfs-utils`);
-4. checks that the single node is `Ready` and carries `node-role.kubernetes.io/control-plane:NoSchedule`, that no Traefik or servicelb workload exists, that kube-apiserver started with the OIDC flags from `config.yaml`, and that `/readyz` passes;
-5. replays the play and fails unless the recap says `changed=0`: the idempotency promised in the README.
+4. checks that the single node is `Ready` and carries `node-role.kubernetes.io/control-plane:NoSchedule`, that kube-apiserver started with the OIDC flags from `config.yaml`, and that `/readyz` passes;
+5. checks that Traefik and servicelb stay disabled. Looking for their workloads right after the play proves nothing: with Traefik enabled, k3s first writes a manifest and a HelmChart, and the Deployment only appears about 20 seconds after the node is Ready. servicelb creates nothing until a `LoadBalancer` Service exists. So the step:
+   - fails if `/var/lib/rancher/k3s/server/manifests/traefik.yaml` exists (written before the node is Ready) or if the `traefik` HelmChart exists;
+   - creates a `LoadBalancer` Service and fails if, within 30 seconds, an `svclb-*` DaemonSet appears or the Service gets an ingress address, then deletes it before the replay.
+
+   Both checks were run against k3s v1.37.2 in Docker: they pass with the play's settings, and fail when Traefik (1 s after Ready) or servicelb (3 s) is re-enabled;
+6. replays the play and fails unless the recap says `changed=0`: the idempotency promised in the README.
 
 On failure, the last 200 lines of the k3s journal are printed.
 
@@ -126,7 +134,7 @@ bats tests        # k3s-config.bats renders the config.yaml written by server.ym
 - `ansible-core` 2.20.11 from PyPI, whereas the nodes install the Amazon Linux `ansible-core` package with `dnf`.
 - Tailscale is stubbed: the `tailscale up` path (auth key, tags, SSH) is never run.
 - `agent.yml` is not run. A single runner cannot host a second node, and the join is already proven every time the lab cluster is rebuilt.
-- `dex.bxota.com` is only reachable on the tailnet, so the runner cannot reach the OIDC issuer. kube-apiserver is expected to start anyway because the issuer is fetched in the background; the first run on a pull request confirms it. OIDC logins themselves are out of scope here.
+- `dex.bxota.com` is only reachable on the tailnet, so the runner cannot reach the OIDC issuer. kube-apiserver starts anyway, because the issuer is fetched in the background: the `server-play` job passed this way on pull request #60. OIDC logins themselves are out of scope here.
 
 ## Post-deployment check
 
