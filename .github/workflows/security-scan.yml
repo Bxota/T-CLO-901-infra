@@ -1,0 +1,72 @@
+name: Security scan (platform manifests)
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '23 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  platform-misconfigurations:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    env:
+      # trivy-action v0.36.0 defaults to Trivy v0.70.0, which is affected by
+      # GHSA-q3fv-x8vg-qqm4, GHSA-mcj4-mphf-j9ff and GHSA-8rc5-4fr6-64pw.
+      TRIVY_VERSION: v0.76.2
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install kustomize
+        run: |
+          set -euo pipefail
+          KUSTOMIZE_VERSION=5.4.3
+          curl -sSL "https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize%2Fv${KUSTOMIZE_VERSION}/kustomize_v${KUSTOMIZE_VERSION}_linux_amd64.tar.gz" | sudo tar -xz -C /usr/local/bin kustomize
+      - name: Render the platform
+        run: |
+          mkdir -p rendered
+          kustomize build platform > rendered/platform.yaml
+      - name: Trivy misconfiguration scan (Kubernetes checks, HIGH and CRITICAL)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          version: ${{ env.TRIVY_VERSION }}
+          scan-type: config
+          scan-ref: rendered
+          severity: HIGH,CRITICAL
+          format: table
+          exit-code: '0'
+          output: trivy-config.txt
+      - name: Trivy misconfiguration scan (SARIF for code scanning)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          version: ${{ env.TRIVY_VERSION }}
+          skip-setup-trivy: true
+          scan-type: config
+          scan-ref: rendered
+          severity: HIGH,CRITICAL
+          limit-severities-for-sarif: true
+          format: sarif
+          exit-code: '0'
+          output: trivy-config.sarif
+      - name: Publish summary
+        run: |
+          { echo '## Platform misconfigurations (Trivy, HIGH/CRITICAL)'; echo; echo '```'; cat trivy-config.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trivy-config
+          path: |
+            trivy-config.txt
+            trivy-config.sarif
+      # A pull request from a fork gets a read-only token: no upload there.
+      - name: Upload SARIF to the Security tab
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: trivy-config.sarif
+          category: trivy-platform-config

@@ -1,0 +1,20 @@
+version: 2
+updates:
+  # Actions are referenced by release tag (@v4, @v4.3.0); Dependabot
+  # proposes the newer tags.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    # Propose a release only once it is 7 days old (GHSA-69fq-xp46-6x23).
+    cooldown:
+      default-days: 7
+    groups:
+      # Minor and patch bumps in one PR; each major bump gets its own.
+      github-actions:
+        patterns: ['*']
+        update-types: [minor, patch]
+    commit-message:
+      prefix: ci
+      include: scope

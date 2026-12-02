@@ -17,7 +17,7 @@ git tag v1.3.0
 git push origin v1.3.0
 \`\`\`
 
-The \`pin-release\` workflow commits the platform Application's \`targetRevision\` to that tag on \`main\`. Argo CD then reconciles the tag through the root app-of-apps.
+The \`pin-release\` workflow commits the platform Application's \`targetRevision\` to that tag on \`main\`. Only \`vX.Y.Z\` tags are pinned: a tag such as \`v1.4.0-rc.1\` is ignored. Argo CD then reconciles the tag through the root app-of-apps. To verify the deployment, see [Post-deployment check](09-ci-cd.md#post-deployment-check).
 
 ## Rollback
 

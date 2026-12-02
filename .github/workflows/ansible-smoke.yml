@@ -1,0 +1,83 @@
+name: Ansible provisioning smoke test
+
+on:
+  pull_request:
+    paths:
+      - playbooks/server.yml
+      - tests/fixtures/tailscale-stub.sh
+      - tests/fixtures/tailscaled.service
+      - .github/workflows/ansible-smoke.yml
+  schedule:
+    - cron: '41 5 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  server-play:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install Ansible
+        run: python3 -m pip install ansible-core==2.20.11
+      - name: Stand in for Tailscale (no tailnet from a runner)
+        run: |
+          sudo install -m 0755 tests/fixtures/tailscale-stub.sh /usr/bin/tailscale
+          sudo install -m 0644 tests/fixtures/tailscaled.service /etc/systemd/system/tailscaled.service
+          sudo systemctl daemon-reload
+      - name: Provision the control plane (first run)
+        # server.yml installs nfs-common through apt: refresh the image's package lists first.
+        run: |
+          sudo apt-get update -q
+          ansible-playbook playbooks/server.yml -e nfs_client_package=nfs-common
+      - name: Check the node
+        run: |
+          set -euo pipefail
+          k() { sudo k3s kubectl "$@"; }
+          k get nodes -o wide
+          # grep without -q: reading all input avoids a SIGPIPE failure under pipefail.
+          k get nodes -o jsonpath='{range .items[*].spec.taints[*]}{.key}:{.effect}{"\n"}{end}' \
+            | grep -x 'node-role.kubernetes.io/control-plane:NoSchedule' >/dev/null
+          sudo journalctl -u k3s --no-pager | grep -- '--oidc-issuer-url=https://dex.bxota.com' >/dev/null \
+            || { echo "::error::kube-apiserver did not get the OIDC flags from config.yaml"; exit 1; }
+          k get --raw='/readyz?verbose' | tail -1
+      - name: Check that Traefik and servicelb stay disabled
+        run: |
+          set -euo pipefail
+          k() { sudo k3s kubectl "$@"; }
+          # k3s writes every bundled manifest at startup, then deletes the
+          # disabled ones a few seconds later; an enabled Traefik keeps its file.
+          m=/var/lib/rancher/k3s/server/manifests/traefik.yaml
+          for _ in $(seq 30); do sudo test -e "$m" || break; sleep 2; done
+          if sudo test -e "$m"; then
+            echo "::error::k3s kept the Traefik manifest although server.yml disables Traefik"
+            exit 1
+          fi
+          chart=$(k -n kube-system get helmchart traefik --ignore-not-found -o name)
+          [ -z "$chart" ] || { echo "::error::HelmChart traefik exists although server.yml disables Traefik"; exit 1; }
+          # servicelb only acts on a LoadBalancer Service, within seconds.
+          k -n default create service loadbalancer smoke-lb --tcp=80:80
+          for _ in $(seq 15); do
+            ds=$(k -n kube-system get daemonset -o name)
+            ingress=$(k -n default get service smoke-lb -o jsonpath='{.status.loadBalancer.ingress}')
+            if [[ $ds == *svclb-smoke-lb* || -n $ingress ]]; then
+              echo "::error::servicelb handled a LoadBalancer Service although server.yml disables it"
+              exit 1
+            fi
+            sleep 2
+          done
+          k -n default delete service smoke-lb
+      - name: Replay the play (must change nothing)
+        run: |
+          set -euo pipefail
+          ansible-playbook playbooks/server.yml -e nfs_client_package=nfs-common | tee second-run.log
+          grep -qE '^localhost +: .* changed=0 +unreachable=0 +failed=0' second-run.log \
+            || { echo "::error::the second run of server.yml changed something"; exit 1; }
+      - name: k3s logs
+        if: failure()
+        run: sudo journalctl -u k3s --no-pager | tail -n 200

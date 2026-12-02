@@ -2,11 +2,15 @@ name: Pin platform release
 
 on:
   push:
-    tags: ['v*']
+    # vX.Y.Z only: the pin's sed matches that form, and an rc pin would break the next one.
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
 
 concurrency:
   group: pin-main
   cancel-in-progress: false
+
+permissions:
+  contents: read
 
 jobs:
   pin:
