@@ -1,15 +1,15 @@
 # 9. CI/CD runbook
 
-> This page covers the CI added on top of `lint.yml` and `pin-release.yml`: the security scan of the platform manifests, action pinning and dependency updates, the Ansible provisioning smoke test and the post-deployment check. The release flow itself (tag → pin → Argo CD) is in [08-release-process.md](08-release-process.md).
+> This page covers the CI added on top of `lint.yml` and `pin-release.yml`: the security scan of the platform manifests, action versions and dependency updates, the Ansible provisioning smoke test and the post-deployment check. The release flow itself (tag → pin → Argo CD) is in [08-release-process.md](08-release-process.md).
 
 | Workflow | Trigger | What it shows | Fails the build? |
 | --- | --- | --- | --- |
 | `security-scan.yml` | pull request, push to `main`, Monday 06:23 UTC, manual | Trivy misconfigurations of the rendered platform, in the Security tab | No (report mode) |
-| Dependabot (`.github/dependabot.yml`) | Monday | pull requests that bump the SHA-pinned actions | n/a |
+| Dependabot (`.github/dependabot.yml`) | Monday | pull requests that bump the action tags | n/a |
 | Renovate (`renovate.json`) | Monday, once the app is installed | pull requests that bump the upstream chart versions | n/a |
 | `ansible-smoke.yml` | pull request touching `server.yml` or its stubs, Monday 05:41 UTC, manual | `server.yml` brings up a Ready k3s control plane and is idempotent | Yes |
 | `post-deploy.yml` | after a successful `pin-release`, manual | from the internet, only `app.bxota.com` answers | Yes |
-| `scripts/check-deploy.sh` (by hand, from the tailnet) | after a platform release | `platform` Synced and Healthy on the new tag, the other Applications too, internal hostnames answer | n/a |
+| `scripts/check-deploy.sh` (by hand, from the tailnet) | after a platform release | `platform` Synced and Healthy on the new tag with a Succeeded sync (hooks included), the other Applications Synced and Healthy, internal hostnames answer | n/a |
 
 ## Security scan of the platform manifests
 
@@ -21,7 +21,7 @@
 
 It is a report, not a gate (`exit-code: '0'`). Set `exit-code: '1'` on the table step once the baseline is clean.
 
-Versions: `aquasecurity/trivy-action` v0.36.0, pinned by SHA, and Trivy itself pinned to v0.76.2 through `TRIVY_VERSION`. trivy-action v0.36.0 would otherwise install Trivy v0.70.0, which is affected by GHSA-q3fv-x8vg-qqm4, GHSA-mcj4-mphf-j9ff and GHSA-8rc5-4fr6-64pw. Never go below trivy-action v0.35.0: earlier tags were part of the March 2026 Trivy supply-chain compromise (GHSA-69fq-xp46-6x23).
+Versions: `aquasecurity/trivy-action` referenced by its `v0.36.0` tag, and Trivy itself pinned to v0.76.2 through `TRIVY_VERSION`. trivy-action v0.36.0 would otherwise install Trivy v0.70.0, which is affected by GHSA-q3fv-x8vg-qqm4, GHSA-mcj4-mphf-j9ff and GHSA-8rc5-4fr6-64pw. Never go below trivy-action v0.35.0: earlier tags were part of the March 2026 Trivy supply-chain compromise (GHSA-69fq-xp46-6x23).
 
 ### Current baseline
 
@@ -49,21 +49,17 @@ On GitHub: **Actions → Security scan (platform manifests)** for the summary, *
 - SARIF locations point to `rendered/platform.yaml`, which only exists inside the job. Use the resource kind and name in the alert to find the source under `platform/`.
 - No Checkov: one scanner, the same one as the app repo.
 
-## Pinned actions and dependency updates
+## Action versions and dependency updates
 
-Every `uses:` in `.github/workflows/` references the full commit SHA of a release, with the version in a trailing comment:
+Workflows reference actions by release tag, as the repository did before this work: a major tag for most (`actions/checkout@v4`, `actions/setup-python@v5`, `actions/upload-artifact@v4`, `github/codeql-action/upload-sarif@v4`), an exact tag for `azure/setup-helm@v4.3.0` and `aquasecurity/trivy-action@v0.36.0`.
 
-```yaml
-- uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-```
-
-A tag can be moved to other code; a commit SHA cannot. This is what made the March 2026 Trivy compromise (GHSA-69fq-xp46-6x23) dangerous for workflows that used `aquasecurity/trivy-action@<tag>`. Pinning kept the major versions the workflows already used (`checkout` v4, `setup-python` v5, `setup-helm` v4.3.0, `upload-artifact` v4); Dependabot proposes the major upgrades.
+A tag can be moved to other code; a commit SHA cannot. That is how the March 2026 Trivy compromise (GHSA-69fq-xp46-6x23) reached workflows that used `aquasecurity/trivy-action@<tag>`. Referencing tags keeps that exposure; pinning a full commit SHA (`owner/repo@<sha> # vX.Y.Z`) would remove it, and Dependabot updates both forms.
 
 ### Dependabot (GitHub Actions)
 
-`.github/dependabot.yml` checks the `github-actions` ecosystem every Monday. Minor and patch bumps arrive grouped in one pull request; each major bump gets its own. Dependabot rewrites the SHA and the version comment together. Commits are titled `ci(deps): …`.
+`.github/dependabot.yml` checks the `github-actions` ecosystem every Monday. On a major tag such as `@v4`, it only proposes the next major (`@v5`): minor and patch releases reach the workflows through the moving tag, without a pull request. On an exact tag such as `@v4.3.0`, it proposes every new release: minor and patch bumps grouped in one pull request, each major bump in its own. Commits are titled `ci(deps): …`.
 
-A new release is only proposed once it is 7 days old (`cooldown.default-days`; GitHub Actions supports no per-semver cooldown). A hijacked tag, like the Trivy one in March 2026, is usually caught and pulled within that window. Security updates skip the cooldown.
+A new release is only proposed once it is 7 days old (`cooldown.default-days`; GitHub Actions supports no per-semver cooldown). This only delays Dependabot's pull requests: a release published behind a major tag the workflows already use, `@v4` for example, is used at once. Security updates skip the cooldown.
 
 A Dependabot pull request runs `lint.yml` and `security-scan.yml` like any other. Read the action's release notes before merging a major bump.
 
@@ -83,10 +79,10 @@ A chart bump changes what Argo CD deploys as soon as the next platform tag is pi
 ### Verify
 
 ```bash
-# every action is pinned to a 40-character SHA with a version comment
-grep -nE 'uses:' .github/workflows/*.yml | grep -vE '@[0-9a-f]{40} # v'   # no output expected
-# a pin matches its tag (annotated tags dereferenced with ^{})
-git ls-remote https://github.com/actions/checkout 'refs/tags/v4.4.0' 'refs/tags/v4.4.0^{}'
+# the action references in use, and how often
+grep -hoE 'uses: [^ ]+' .github/workflows/*.yml | sort | uniq -c
+# the commit a tag points to right now (annotated tags dereferenced with ^{})
+git ls-remote https://github.com/actions/checkout 'refs/tags/v4' 'refs/tags/v4^{}'
 ```
 
 On GitHub: **Insights → Dependency graph → Dependabot** lists the last update runs.
@@ -104,7 +100,7 @@ The subject requires a cluster that can be torn down and rebuilt with Ansible. `
 2. replaces Tailscale with the stubs in `tests/fixtures/` (a runner cannot join the tailnet):
    - `tailscale-stub.sh` becomes `/usr/bin/tailscale`. It reports `BackendState: Running` and the tailnet IP `100.64.0.1`, so the play skips both the install script and `tailscale up`;
    - `tailscaled.service` is a unit that only sleeps, so "Start tailscaled" has something to start;
-3. runs `server.yml` with `-e nfs_client_package=nfs-common` (the Ubuntu name of `nfs-utils`);
+3. refreshes the apt package lists, then runs `server.yml` with `-e nfs_client_package=nfs-common` (the Ubuntu name of `nfs-utils`). Without the refresh, apt would use the lists baked into the runner image, and a package replaced on the mirror since then fails with a 404 that looks like a regression of `server.yml`;
 4. checks that the single node is `Ready` and carries `node-role.kubernetes.io/control-plane:NoSchedule`, that kube-apiserver started with the OIDC flags from `config.yaml`, and that `/readyz` passes;
 5. checks that Traefik and servicelb stay disabled. Looking for their workloads right after the play proves nothing: with Traefik enabled, k3s first writes a manifest and a HelmChart, and the Deployment only appears about 20 seconds after the node is Ready. servicelb creates nothing until a `LoadBalancer` Service exists. So the step:
    - waits up to 60 seconds for `/var/lib/rancher/k3s/server/manifests/traefik.yaml` to disappear, and fails if it does not. k3s writes every bundled manifest at startup, Traefik's included, then deletes the disabled ones a few seconds later (about 4 s after the node is Ready on k3s v1.37.2); an enabled Traefik keeps its file. Checking for the file once, right after the play, fails on a correct cluster: that is what happened on the first run of this step on pull request #60. It then fails if the `traefik` HelmChart exists;
@@ -159,17 +155,20 @@ The tag is required: right after a release, your local `platform/apps/platform.y
 
 On `kube-1`, point it at the k3s kubectl: `KUBECTL="sudo k3s kubectl" scripts/check-deploy.sh v1.3.6`. The exposure step then needs the internal hostnames to resolve from `kube-1`.
 
-It does three things, prints every check and exits 1 if any failed:
+It prints every check and exits 1 if any failed:
 
-1. waits (up to `TIMEOUT`, 900 s by default, polling every `INTERVAL`, 15 s) until the `platform` Application tracks the tag, has compared against it, and is `Synced` and `Healthy`. Tracking the tag alone is not enough: Argo CD can still report the previous revision as Synced;
-2. requires `root`, `app-prod` and `app-stage` to be `Synced` and `Healthy`;
-3. runs `scripts/check-exposure.sh inside`: every internal hostname answers with a trusted certificate.
+1. waits (up to `TIMEOUT`, 900 s by default, polling every `INTERVAL`, 15 s) until:
+   - the `platform` Application tracks the tag, has compared against it, is `Synced` and `Healthy`, and its last operation is a `Succeeded` sync of that tag (`.status.operationState.phase` and `.syncResult.source.targetRevision`). Tracking the tag alone is not enough: Argo CD can still report the previous revision as Synced. Sync and health are not enough either: they leave hook resources out (PreSync/PostSync Jobs), so an Application whose sync hook is stuck or failed still shows `Synced` and `Healthy`. A `Failed` or `Error` sync of the tag ends the wait at once, since automated sync does not retry the same revision;
+   - `root`, `app-prod` and `app-stage` are `Synced` and `Healthy`. They are polled in the same loop, so a rollout still in progress (an rc on `app-stage`, Envoy restarting after a platform release) has time to settle;
+2. runs `scripts/check-exposure.sh inside`: every internal hostname answers with a trusted certificate.
 
-`tests/check-deploy.bats` covers it against a fake `kubectl` and a fake `curl`: the wait across a tag change, the timeout on a Degraded platform, a stale tag, a missing or OutOfSync Application and a failing exposure check.
+`tests/check-deploy.bats` covers it against a fake `kubectl` and a fake `curl`: the wait across a tag change and a running hook, a hook still running at the timeout, a failed sync of the tag, a Degraded platform, a stale tag, an Application still rolling out, a missing or OutOfSync Application and a failing exposure check.
 
 ### From the internet: `post-deploy.yml`
 
-When `pin-release` succeeds (`workflow_run`), `post-deploy.yml` waits 10 minutes: `root` polls Git every 3 minutes, then `platform` syncs wave by wave. It then runs `scripts/check-exposure.sh outside` from the runner. A GitHub-hosted runner is exactly "a machine not on the tailnet": `app.bxota.com` must answer 200, and no internal hostname may answer, either by name or forced onto the public IP. It retries twice, one minute apart, and writes the result to the job summary. It can also be run by hand (**Actions → Post-deployment check (public side) → Run workflow**, optional wait).
+When `pin-release` succeeds (`workflow_run`), `post-deploy.yml` waits 10 minutes: `root` polls Git every 3 minutes, then `platform` syncs wave by wave. It then runs `scripts/check-exposure.sh outside` from the runner. A GitHub-hosted runner is exactly "a machine not on the tailnet": `app.bxota.com` must answer 200, and no internal hostname may answer, either by name or forced onto the public IP. It retries twice, one minute apart, and writes the result to the job summary. It can also be run by hand (**Actions → Post-deployment check (public side) → Run workflow**, optional wait). The wait must be a whole number of minutes from 0 to 15: the wait plus up to about 7 minutes of checks has to fit in the job's 25-minute timeout.
+
+`pin-release` only runs for `vX.Y.Z` tags, so neither does this check: a tag such as `v1.4.0-rc.1` would have pinned `platform` to a revision that the next pin's `sed` cannot replace.
 
 ### Limits
 

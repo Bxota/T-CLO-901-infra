@@ -1,13 +1,13 @@
 version: 2
 updates:
-  # Actions are pinned by commit SHA with the version in a comment;
-  # Dependabot bumps both.
+  # Actions are referenced by release tag (@v4, @v4.3.0); Dependabot
+  # proposes the newer tags.
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
       day: monday
-    # Leave time for a hijacked release to be caught (GHSA-69fq-xp46-6x23).
+    # Propose a release only once it is 7 days old (GHSA-69fq-xp46-6x23).
     cooldown:
       default-days: 7
     groups:
