@@ -34,9 +34,10 @@ EOF
   for s in grafana argocd headlamp dex keycloak app-stage; do echo "$s.bxota.com direct 302" >> "$FAKE_CURL_MAP"; done
 }
 
+# platform fields: targetRevision|comparedTo|sync|health|operation phase|tag of the last sync
 platform_state() { printf '%s\n' "$@" > "$FAKE_APPS/platform"; }
 healthy_apps() {
-  platform_state "$tag|$tag|Synced|Healthy"
+  platform_state "$tag|$tag|Synced|Healthy|Succeeded|$tag"
   for a in root app-prod app-stage; do echo "Synced|Healthy" > "$FAKE_APPS/$a"; done
 }
 
@@ -48,17 +49,40 @@ healthy_apps() {
   [[ "$output" == *"deployment of $tag verified"* ]]
 }
 
-@test "waits while Argo CD moves platform to the new tag" {
+@test "waits while Argo CD moves platform to the new tag and runs its hooks" {
   healthy_apps
-  platform_state "v9.9.8|v9.9.8|Synced|Healthy" "$tag|v9.9.8|OutOfSync|Healthy" "$tag|$tag|Synced|Progressing" "$tag|$tag|Synced|Healthy"
+  # A failed sync of the previous tag must not stop the wait; a hook still
+  # running leaves sync and health green, which must not be enough.
+  platform_state "v9.9.8|v9.9.8|Synced|Healthy|Succeeded|v9.9.8" \
+    "$tag|v9.9.8|OutOfSync|Healthy|Failed|v9.9.8" \
+    "$tag|$tag|Synced|Healthy|Running|$tag" \
+    "$tag|$tag|Synced|Healthy|Succeeded|$tag"
   run bash "$script" "$tag"
   [ "$status" -eq 0 ]
   [ "$(grep -c '^wait: platform' <<<"$output")" -eq 3 ]
+  [[ "$output" == *"last sync 'Running' of '$tag'"* ]]
+}
+
+@test "fails while a sync hook of the tag is still running" {
+  healthy_apps
+  platform_state "$tag|$tag|Synced|Healthy|Running|$tag"
+  TIMEOUT=0 run bash "$script" "$tag"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"FAIL: platform not Synced and Healthy on $tag after 0s"*"last sync 'Running'"* ]]
+}
+
+@test "fails at once when the sync of the tag failed" {
+  healthy_apps
+  platform_state "$tag|$tag|OutOfSync|Healthy|Failed|$tag"
+  TIMEOUT=600 run bash "$script" "$tag"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"FAIL: platform sync of $tag ended in Failed"* ]]
+  [ "$(grep -c '^wait:' <<<"$output")" -eq 0 ]
 }
 
 @test "fails after the timeout when platform stays Degraded" {
   healthy_apps
-  platform_state "$tag|$tag|Synced|Degraded"
+  platform_state "$tag|$tag|Synced|Degraded|Succeeded|$tag"
   TIMEOUT=0 run bash "$script" "$tag"
   [ "$status" -eq 1 ]
   [[ "$output" == *"FAIL: platform not Synced and Healthy on $tag after 0s"*"health 'Degraded'"* ]]
@@ -66,17 +90,26 @@ healthy_apps() {
 
 @test "fails when platform still tracks the previous tag" {
   healthy_apps
-  platform_state "v9.9.8|v9.9.8|Synced|Healthy"
+  platform_state "v9.9.8|v9.9.8|Synced|Healthy|Succeeded|v9.9.8"
   TIMEOUT=0 run bash "$script" "$tag"
   [ "$status" -eq 1 ]
   [[ "$output" == *"tracks 'v9.9.8'"* ]]
+}
+
+@test "waits for another Application that is still rolling out" {
+  healthy_apps
+  printf '%s\n' "OutOfSync|Progressing" "Synced|Progressing" "Synced|Healthy" > "$FAKE_APPS/app-stage"
+  run bash "$script" "$tag"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"wait: app-stage sync 'OutOfSync', health 'Progressing'"* ]]
+  [[ "$output" == *"ok:   app-stage is Synced and Healthy"* ]]
 }
 
 @test "fails when another Application is out of sync or missing" {
   healthy_apps
   echo "OutOfSync|Healthy" > "$FAKE_APPS/app-stage"
   rm "$FAKE_APPS/root"
-  run bash "$script" "$tag"
+  TIMEOUT=0 run bash "$script" "$tag"
   [ "$status" -eq 1 ]
   [[ "$output" == *"FAIL: app-stage sync 'OutOfSync', health 'Healthy'"* ]]
   [[ "$output" == *"FAIL: root sync '?', health '?'"* ]]
