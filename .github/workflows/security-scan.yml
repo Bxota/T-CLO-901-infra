@@ -22,7 +22,7 @@ jobs:
       # GHSA-q3fv-x8vg-qqm4, GHSA-mcj4-mphf-j9ff and GHSA-8rc5-4fr6-64pw.
       TRIVY_VERSION: v0.76.2
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install kustomize
         run: |
           set -euo pipefail
