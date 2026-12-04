@@ -131,6 +131,58 @@ If production issuance or public validation fails, revert only the same root Kus
 
 Never delete ACME account keys and never churn Certificate resources to force another issuance. Preserve them so cert-manager can reconcile normally and so certificate-rate limits are not needlessly consumed.
 
+## DNS-01 with OVHcloud
+
+`bxota.com` is hosted by OVHcloud (`dns111.ovh.net`, `ns111.ovh.net`). The internal names (`grafana`, `argocd`, `headlamp`, `dex`, `keycloak`, `app-stage`) resolve to kube-1's Tailscale IP, which Let's Encrypt cannot reach: `internal-certificate` proves ownership with a TXT record, written through the OVH API by `cert-manager-webhook-ovh` (`platform/networking/25-ovh-webhook.application.yaml`, solver `ovh`, group `acme.bxota.com`). `app.bxota.com` keeps HTTP-01 through `public-gateway`.
+
+### Create the OVH API token
+
+At <https://eu.api.ovh.com/createToken/>, with the account that owns the zone, grant exactly:
+
+```text
+GET    /domain/zone/bxota.com/*
+POST   /domain/zone/bxota.com/*
+DELETE /domain/zone/bxota.com/*
+```
+
+Note the application key, application secret and consumer key.
+
+### Seal the credentials
+
+```sh
+kubectl -n cert-manager create secret generic ovh-credentials --dry-run=client -o yaml \
+  --from-literal=applicationKey="$OVH_APPLICATION_KEY" \
+  --from-literal=applicationSecret="$OVH_APPLICATION_SECRET" \
+  --from-literal=applicationConsumerKey="$OVH_CONSUMER_KEY" \
+  | kubeseal --cert sealed-secrets/pub-cert.pem --format yaml \
+  > platform/networking/22-ovh-credentials.sealedsecret.yaml
+```
+
+Then put back the `argocd.argoproj.io/sync-wave: "-1"` and `SkipDryRunOnMissingResource=true` annotations that kubeseal does not write. `26-ovh-webhook-rbac.yaml` lets the webhook's ServiceAccount read only this Secret.
+
+### Verify
+
+```sh
+kubectl -n cert-manager get pods -l app.kubernetes.io/name=cert-manager-webhook-ovh
+kubectl get apiservice v1alpha1.acme.bxota.com
+kubectl -n envoy-gateway-system get certificate internal-certificate
+kubectl get challenges -A   # empty once the order is valid
+```
+
+To force a renewal now: `cmctl renew -n envoy-gateway-system internal-certificate`, or delete the Secret `internal-tls`.
+
+### Remove the IONOS webhook left behind
+
+The former `cert-manager-webhook-ionos` Application had no Argo CD finalizer: pruning it leaves its resources in the cluster. Its APIService `v1alpha1.acme.fabmade.de` would then point to a Service with no endpoints, which breaks API discovery (kubectl warnings, namespace deletion stuck). Once the OVH webhook is healthy:
+
+```sh
+kubectl delete apiservice v1alpha1.acme.fabmade.de
+kubectl -n cert-manager delete deploy,svc,sa,certificate,issuer -l release=cert-manager-webhook-ionos
+kubectl delete clusterrole,clusterrolebinding -l release=cert-manager-webhook-ionos
+kubectl -n kube-system delete rolebinding -l release=cert-manager-webhook-ionos
+kubectl -n cert-manager delete secret ionos-secret cert-manager-webhook-ionos-ca cert-manager-webhook-ionos-webhook-tls
+```
+
 ## Troubleshooting
 
 | Symptom | Checks and corrective action |

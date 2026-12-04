@@ -45,7 +45,7 @@ On GitHub: **Actions → Security scan (platform manifests)** for the summary, *
 
 ### Limits
 
-- Only the manifests in this repo are scanned. The workloads of the upstream charts that Argo CD Applications deploy (kube-prometheus-stack, Keycloak, Loki, Alloy, Headlamp, Dex, Envoy Gateway, cert-manager, Sealed Secrets, the IONOS webhook) are not rendered by `kustomize build`, so Trivy never sees them. Next step: render each Application's chart with its `valuesObject`, as `scripts/check-memory-resources.py` already does for four of them, and scan that output as well.
+- Only the manifests in this repo are scanned. The workloads of the upstream charts that Argo CD Applications deploy (kube-prometheus-stack, Keycloak, Loki, Alloy, Headlamp, Dex, Envoy Gateway, cert-manager, Sealed Secrets, the OVH webhook) are not rendered by `kustomize build`, so Trivy never sees them. Next step: render each Application's chart with its `valuesObject`, as `scripts/check-memory-resources.py` already does for four of them, and scan that output as well.
 - SARIF locations point to `rendered/platform.yaml`, which only exists inside the job. Use the resource kind and name in the alert to find the source under `platform/`.
 - No Checkov: one scanner, the same one as the app repo.
 
@@ -67,7 +67,7 @@ A Dependabot pull request runs `lint.yml` and `security-scan.yml` like any other
 
 Dependabot cannot read Argo CD Applications, so `renovate.json` covers the upstream chart versions (`spec.source.targetRevision`) with the `argocd` manager only:
 
-- scope: `platform/**/*.application.yaml`, which is the ten upstream charts (Dex, Keycloak, Envoy Gateway, cert-manager, IONOS webhook, kube-prometheus-stack, Loki, Alloy, Headlamp, Sealed Secrets);
+- scope: `platform/**/*.application.yaml`, which is the ten upstream charts (Dex, Keycloak, Envoy Gateway, cert-manager, OVH webhook, kube-prometheus-stack, Loki, Alloy, Headlamp, Sealed Secrets);
 - out of scope on purpose: `platform/apps/` (the `platform` tag belongs to `pin-release`, the app chart ranges follow the app repo releases) and `argocd/apps/root.yaml`;
 - schedule: Monday before 06:00, Conventional Commit titles (`chore(deps): update helm release …`);
 - quarantine: `minimumReleaseAge: 7 days`, like the Dependabot cooldown. It needs a release date: the Helm repositories and Docker Hub publish one, quay.io does not. `minimumReleaseAgeBehaviour: timestamp-optional` lets cert-manager (`quay.io/jetstack/charts`) through without the wait instead of holding it forever.
