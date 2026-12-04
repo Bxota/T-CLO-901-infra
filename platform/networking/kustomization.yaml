@@ -4,8 +4,9 @@ resources:
   - 00-namespaces.yaml
   - 10-envoy-gateway.application.yaml
   - 20-cert-manager.application.yaml
-  - 22-ionos-credentials.sealedsecret.yaml
-  - 25-ionos-webhook.application.yaml
+  - 22-ovh-credentials.sealedsecret.yaml
+  - 25-ovh-webhook.application.yaml
+  - 26-ovh-webhook-rbac.yaml
   - 30-public-gateway.yaml
   - 32-https-redirect.yaml
   - 35-internal-gateway.yaml

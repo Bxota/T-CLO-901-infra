@@ -1,0 +1,41 @@
+# DNS-01 solver for bxota.com (OVHcloud DNS). Wave 0: after cert-manager (-1),
+# whose CRDs the chart uses for its own serving certificate. The ClusterIssuers
+# are kept in 40-cluster-issuers.yaml, so the chart creates none (issuers: [])
+# and therefore no secret RBAC either: see 26-ovh-webhook-rbac.yaml.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: cert-manager-webhook-ovh
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+spec:
+  project: default
+  source:
+    repoURL: https://aureq.github.io/cert-manager-webhook-ovh
+    chart: cert-manager-webhook-ovh
+    targetRevision: 0.9.20
+    helm:
+      releaseName: cert-manager-webhook-ovh
+      values: |
+        groupName: acme.bxota.com
+        certManager:
+          namespace: cert-manager
+          serviceAccountName: cert-manager
+        issuers: []
+        pod:
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              memory: 64Mi
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: cert-manager
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - ServerSideApply=true

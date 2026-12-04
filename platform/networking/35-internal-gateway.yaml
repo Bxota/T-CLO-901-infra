@@ -3,7 +3,7 @@
 # on tailscale0:443 to Envoy pods on the workers (externalTrafficPolicy
 # Cluster; Envoy never runs on the tainted kube-1). No NodePort: the public
 # IP never reaches this proxy. If kube-1 is rebuilt and its Tailscale IP
-# changes, update the IP here and the six IONOS A records (runbook 01).
+# changes, update the IP here and the six A records in the OVHcloud bxota.com zone.
 apiVersion: gateway.envoyproxy.io/v1alpha1
 kind: EnvoyProxy
 metadata:
