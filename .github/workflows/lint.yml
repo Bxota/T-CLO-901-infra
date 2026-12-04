@@ -43,6 +43,8 @@ jobs:
         run: python3 scripts/check-memory-resources.py
       - name: Test node memory alert
         run: python3 scripts/check-memory-alerts.py
+      - name: Check descheduler guard rails
+        run: python3 scripts/check-descheduler-policy.py
       - name: Check exposure model
         run: scripts/check-exposure-config.sh --final
       - name: Test the live exposure check
