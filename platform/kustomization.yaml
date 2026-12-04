@@ -7,3 +7,4 @@ resources:
   - secrets
   - identity
   - observability
+  - scheduling

@@ -156,5 +156,48 @@ strategic patch (the observed previous configuration was `resources: {}`;
 patch `resources: null` to remove the newly added fields), then wait for
 the controller rollout. Do not delete PVCs as part of any rollback.
 
-A Descheduler or more nodes can be considered after these budgets and real
-headroom have been observed. Neither is needed to correct the missing requests.
+## Automatic rebalancing (descheduler)
+
+On 2026-12-03 a test drain of kube-3 sent all its pods to kube-2, and they
+stayed there once kube-3 was back: 79% memory used and 99% requested on
+kube-2, 42% used on kube-3. Kubernetes never moves a running pod to even out
+nodes. `platform/scheduling/00-descheduler.application.yaml` now does it.
+
+A CronJob in `kube-system` runs every 10 minutes. Its `LowNodeUtilization`
+profile reads real memory use from metrics-server, on workers only. When a
+worker is above 70% and the other is below 50%, it evicts at most two pods per
+run (one per overloaded worker). The owner recreates each pod, and the
+scheduler places it on the worker with fewer requests. A pod younger than 30
+minutes is never evicted, so one bad placement cannot bounce.
+
+An eviction deletes the pod before its owner replaces it. Unlike
+`kubectl rollout restart`, it does not wait for a surge pod. Each single-replica
+pod that moves is therefore unavailable for a few seconds, up to about a
+minute. That is why the policy only touches disposable Deployments, and never:
+
+| Excluded | Why |
+| --- | --- |
+| Any StatefulSet pod | Deleted before recreation: Argo CD controller, Loki, Alertmanager, MySQL |
+| `identity` | Keycloak keeps its only database (H2) in the container |
+| `app`, `app-stage` | Required anti-affinity over two workers sends a prod replica straight back; stage has one replica |
+| `envoy-gateway-system` | Single-replica proxies carry all ingress |
+| `kube-system`, DaemonSets, pods with PVCs | System, per-node or storage-bound |
+
+The pods that can move are those of Argo CD's server, repo-server, Redis,
+Dex and notifications, plus cert-manager, Headlamp, Grafana, kube-state-metrics
+and the Prometheus operator. Grafana loses UI-only changes on a move (see
+above). Its preferred anti-affinity towards Keycloak may also keep it on the
+same worker. `scripts/check-descheduler-policy.py` (lint job) fails if any of
+these exclusions disappears.
+
+Watch it on kube-1:
+
+```bash
+sudo k3s kubectl -n kube-system get cronjob,jobs | grep descheduler
+sudo k3s kubectl -n kube-system logs job/<latest-job> | grep -iE 'evict|underutil|overutil'
+sudo k3s kubectl get events -A | grep -i descheduler
+```
+
+To stop it at once, suspend the CronJob in Git (`suspend: true` in its values)
+or delete `platform/scheduling` from `platform/kustomization.yaml` and publish
+the release. Argo CD prunes the CronJob, and evicted pods stay where they are.

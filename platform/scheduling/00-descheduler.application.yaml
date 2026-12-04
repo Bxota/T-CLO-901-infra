@@ -1,0 +1,100 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: descheduler
+  namespace: argocd
+  annotations:
+    # Last wave: it only moves pods that the other waves have created.
+    argocd.argoproj.io/sync-wave: "5"
+spec:
+  project: default
+  source:
+    repoURL: https://kubernetes-sigs.github.io/descheduler/
+    chart: descheduler
+    targetRevision: 0.37.0
+    helm:
+      releaseName: descheduler
+      values: |
+        # Kubernetes never moves a running pod to even out nodes. After a
+        # worker drain (2026-12-03) every pod stayed on kube-2 (79% memory
+        # used, 99% requested) while the returning kube-3 sat at 42%.
+        # This CronJob evicts at most one pod per overloaded worker per run;
+        # its owner recreates it and the scheduler places it on the emptier
+        # worker. See docs/runbooks/worker-memory.md.
+        kind: CronJob
+        schedule: "*/10 * * * *"
+        successfulJobsHistoryLimit: 1
+        failedJobsHistoryLimit: 1
+        resources:
+          requests:
+            cpu: 50m
+            memory: 64Mi
+          limits:
+            cpu: 500m
+            memory: 256Mi
+        deschedulerPolicy:
+          # Workers only: kube-1 is tainted for the control plane and is
+          # never a destination, so it must not count as spare capacity.
+          nodeSelector: "!node-role.kubernetes.io/control-plane"
+          maxNoOfPodsToEvictTotal: 2
+          metricsProviders:
+            - source: KubernetesMetrics
+          profiles:
+            - name: rebalance-workers
+              pluginConfig:
+                - name: DefaultEvictor
+                  args:
+                    nodeFit: true
+                    # A pod that just moved stays put for a while, so one
+                    # unlucky placement cannot bounce every ten minutes.
+                    minPodAge: 30m
+                    podProtections:
+                      # emptyDir here is scratch only (Grafana, Argo CD
+                      # server/repo-server): it is fine to lose on a move.
+                      defaultDisabled:
+                        - PodsWithLocalStorage
+                      extraEnabled:
+                        - PodsWithPVC
+                    # No StatefulSet pod is ever evicted: a StatefulSet
+                    # deletes before it recreates, so a move is an outage
+                    # (Argo CD controller, Loki, Alertmanager, MySQL), and
+                    # Keycloak keeps its only database (H2) in the container.
+                    labelSelector:
+                      matchExpressions:
+                        - key: statefulset.kubernetes.io/pod-name
+                          operator: DoesNotExist
+                - name: LowNodeUtilization
+                  args:
+                    # Real usage from metrics-server, as on the Cluster nodes
+                    # dashboard; requests understated it (worker-memory.md).
+                    metricsUtilization:
+                      source: KubernetesMetrics
+                    # Below 50%: may receive. Above 70%: gives one pod.
+                    # The 20-point gap stops a moved pod from tipping the
+                    # receiver over and starting a ping-pong.
+                    thresholds:
+                      memory: 50
+                    targetThresholds:
+                      memory: 70
+                    evictableNamespaces:
+                      exclude:
+                        - kube-system
+                        # Keycloak: ephemeral H2 database.
+                        - identity
+                        # Laravel: required anti-affinity over two workers
+                        # sends an evicted replica straight back.
+                        - app
+                        - app-stage
+                        # Single-replica Envoy proxies carry all ingress.
+                        - envoy-gateway-system
+              plugins:
+                balance:
+                  enabled:
+                    - LowNodeUtilization
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: kube-system
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
