@@ -169,9 +169,26 @@ kubectl -n envoy-gateway-system get certificate internal-certificate
 kubectl get challenges -A   # empty once the order is valid
 ```
 
-To force a renewal now: `cmctl renew -n envoy-gateway-system internal-certificate`, or delete the Secret `internal-tls`.
+### Force a renewal
+
+**Never delete the Secret `internal-tls` (or `app-tls`) to force a renewal.** The Gateway listener then has no certificate until the new one is issued: on 2026-12-04 this took Argo CD, Grafana, Headlamp, Dex and Keycloak down for about ten minutes, and it lasts as long as issuance fails. A renewal triggered properly keeps the current certificate served until the new one is ready.
+
+```sh
+cmctl renew -n envoy-gateway-system internal-certificate
+```
+
+`cmctl` is not installed on `kube-1`. Without it, set the `Issuing` condition that `cmctl renew` sets:
+
+```sh
+kubectl -n envoy-gateway-system patch certificate internal-certificate --subresource status --type json -p '[
+  {"op":"add","path":"/status/conditions/-","value":{"type":"Issuing","status":"True","reason":"ManualTrigger",
+   "message":"Certificate re-issuance manually triggered","lastTransitionTime":"'"$(date -u +%Y-%m-%dT%H:%M:%SZ)"'"}}]'
+kubectl -n envoy-gateway-system get certificate internal-certificate -w   # READY True again once issued
+```
 
 ### Remove the IONOS webhook left behind
+
+Done on the cluster on 2026-12-04; kept for a rebuild from an older state.
 
 The former `cert-manager-webhook-ionos` Application had no Argo CD finalizer: pruning it leaves its resources in the cluster. Its APIService `v1alpha1.acme.fabmade.de` would then point to a Service with no endpoints, which breaks API discovery (kubectl warnings, namespace deletion stuck). Once the OVH webhook is healthy:
 
@@ -193,3 +210,15 @@ kubectl -n cert-manager delete secret ionos-secret cert-manager-webhook-ionos-ca
 | HTTPRoute is not accepted | Run `kubectl -n <namespace> describe httproute <name>`; verify the exact HTTPS parent reference, hostname, Service name, port, and `Accepted`/`ResolvedRefs` conditions. No cross-namespace `ReferenceGrant` is needed. |
 | Browser warns after staging issuance | Expected: staging's chain is untrusted. Promote only after staging behavior is otherwise validated, then require `Verify return code: 0 (ok)` from the production OpenSSL check. |
 | Argo state does not converge | Check `kubectl -n argocd get applications.argoproj.io`, application events, and the rendered `platform/networking` Kustomization before changing certificates or account keys. |
+
+### DNS-01 issuance
+
+- **Order stuck `pending` after a solver change.** An Order created with the former solver keeps its old Challenges, and their cleanup fails once that solver's credentials are gone (`Error cleaning up challenge: … failed to load secret "cert-manager/ionos-secret"`): the finalizer then blocks them for good. Remove the finalizer of those Challenges only, then delete the CertificateRequest so cert-manager starts a fresh Order with the current solver. The served certificate stays in place meanwhile:
+
+  ```sh
+  kubectl get challenges -A -o wide        # note the ones whose REASON names the former solver
+  kubectl -n envoy-gateway-system patch challenge <name> --type merge -p '{"metadata":{"finalizers":[]}}'
+  kubectl -n envoy-gateway-system delete certificaterequest <certificate>-<n>
+  ```
+
+- **DNS-01 challenge `Waiting for DNS-01 challenge propagation`.** Normal for a few minutes. Compare the OVH authoritative server and a public resolver: `dig +short TXT _acme-challenge.grafana.bxota.com @dns111.ovh.net` then `@1.1.1.1`. Empty on `dns111.ovh.net` means the webhook did not write the record: read `kubectl -n cert-manager logs deploy/cert-manager-webhook-ovh` and check the OVH token rights.
