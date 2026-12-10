@@ -74,6 +74,38 @@ kubectl -n identity get secret keycloak-admin -o jsonpath='{.data.password}' | b
 
 Use it only to inspect; realm changes go through the template and a re-seal, never through the console.
 
+## Keycloak login theme
+
+The login screens use the `kubequest2` theme in `platform/identity/keycloak/theme/login/`: a full redesign on top of Keycloak's unstyled `base` theme (no PatternFly), in French. The realm selects it with `"loginTheme": "kubequest2"` and sets `internationalizationEnabled`, `supportedLocales: ["fr"]`, `defaultLocale: "fr"`. Account and admin consoles keep the default theme.
+
+| File | Role |
+| --- | --- |
+| `template.ftl` | Two-column layout of every login page; tab title from the page heading; "check your e-mails" screen after a reset request; password-rules checklist data |
+| `error.ftl` | Error page: plain-language text, Keycloak's reason as detail, "Recommencer la connexion" (client base URL) or "Revenir en arrière" (no base URL, e.g. `dex`) |
+| `login-reset-password.ftl` | Copy of base's page, only the button label changes ("Envoyer le lien") |
+| `theme.properties` | Parent `base`, our CSS, base class names mapped to ours |
+| `resources/css/kubequest2.css` | All styling; light/dark from `<html data-theme>` |
+| `resources/js/kubequest2.js` | Light/dark toggle (stored in `localStorage`, OS setting by default), busy submit buttons, live password checklist |
+| `resources/fonts/` | Inter, latin subset (SIL OFL 1.1, licence alongside) |
+| `resources/img/` | Favicon, Epitech logo (official white version from epitech.eu) |
+| `messages/messages_fr.properties` | Our texts (`kq*` keys) and a few Keycloak strings overridden |
+
+The three `.ftl` files are derived from `base` of Keycloak 26.6.2: when bumping the Keycloak image, diff the new `base/login/{template,error,login-reset-password}.ftl` against ours and check the preview. The pages we do not rewrite keep base's markup, styled by the CSS. The theme reaches the pod as the ConfigMap `keycloak-theme-kubequest2` (the font is `binaryData`) mounted on `/opt/keycloak/themes/kubequest2`.
+
+Preview before any PR, with Docker and no cluster, Dex or Argo CD:
+
+```bash
+scripts/preview-keycloak-theme.sh   # prints the URLs: login, error, e-mails (Mailpit)
+```
+
+`scripts/preview-keycloak-theme.sh --check` is the same setup without a browser: it fetches the login, register, reset, "check your e-mails" and error pages and fails if one does not render. The lint workflow runs it, so a red "Render the Keycloak theme pages" step is reproduced locally with this command (needs Docker).
+
+It runs Keycloak in dev mode on the same image tag with the theme folder mounted live (edit a file, refresh the browser), plus Mailpit to catch e-mails. The preview realm is the real template plus what prod does **not** enable: registration, "forgot password", remember me, a password policy (`length(12) and upperCase(1) and digits(1) and specialChars(1) and notUsername`) and SMTP to Mailpit. Those screens are styled and ready, but invisible in prod until the realm enables them (and, for e-mails, gets an SMTP server).
+
+Adding a file to the theme means listing it twice (a ConfigMap has no sub-folders): `configMapGenerator` in `platform/identity/keycloak/kustomization.yaml` and `extraVolumes` items in `00-keycloak.application.yaml`. `scripts/check-keycloak-theme.sh` (lint workflow) fails if one is missing.
+
+Rolling it out: merge, then **re-seal the realm** (the template gained `loginTheme` and the French locale settings, see Update the realm below) and restart Keycloak. The ConfigMap and its mount reach the pod at its next recreation, which the nightly VM shutdown triggers by itself (`OnDelete` only blocks Argo CD rollouts); that is harmless, because only the re-sealed realm selects the theme. The realm change itself needs the manual restart, and the H2 data warning above applies.
+
 ## Update the realm or the Argo CD policy
 
 The realm export is a SealedSecret whose plaintext contains Keycloak's `dex` client secret, so a template change is a re-seal, not a plain commit. Steps:

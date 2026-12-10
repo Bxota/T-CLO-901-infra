@@ -3,3 +3,24 @@ kind: Kustomization
 resources:
   - 00-keycloak.application.yaml
   - httproute-internal.yaml
+
+generatorOptions:
+  disableNameSuffixHash: true # the name is referenced from the Application's Helm values string
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+
+configMapGenerator:
+  - name: keycloak-theme-kubequest2
+    namespace: identity
+    files:
+      - theme.properties=theme/login/theme.properties
+      - kubequest2.css=theme/login/resources/css/kubequest2.css
+      - favicon.svg=theme/login/resources/img/favicon.svg
+      - epitech.svg=theme/login/resources/img/epitech.svg
+      - messages_fr.properties=theme/login/messages/messages_fr.properties
+      - template.ftl=theme/login/template.ftl
+      - login-reset-password.ftl=theme/login/login-reset-password.ftl
+      - error.ftl=theme/login/error.ftl
+      - kubequest2.js=theme/login/resources/js/kubequest2.js
+      - inter-latin.woff2=theme/login/resources/fonts/inter-latin.woff2
+      - Inter-OFL.txt=theme/login/resources/fonts/Inter-OFL.txt
