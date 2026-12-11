@@ -4,13 +4,13 @@
 
 ## Scope and prerequisites
 
-This runbook consumes `public-gateway` in namespace `envoy-gateway-system` and its `https` listener. The verified, fixed public IP is `15.224.195.86`; public names use `sslip.io` and therefore need no managed DNS zone.
+This runbook consumes two Gateways in namespace `envoy-gateway-system`: `public-gateway` (fixed public IP `15.224.195.86`, only `app.bxota.com`) and `internal-gateway` (kube-1's Tailscale IP `100.89.166.31`, tailnet only: `grafana`, `argocd`, `headlamp`, `dex`, `keycloak`, `app-stage`). Every name lives in the OVHcloud `bxota.com` zone, as A records to one of these two IPs (see DNS-01 with OVHcloud below).
 
 Before Argo CD reconciles the platform Kustomization, confirm that the AWS public security group permits inbound **TCP 80 and TCP 443** for this entry point. HTTP-01 validation reaches the public HTTP listener on port 80; HTTPS uses port 443. Do not change security groups from this runbook.
 
 The k3s server must include `--kube-apiserver-arg=service-node-port-range=80-32767` in its install configuration (see the cluster initialization runbook). The default NodePort range excludes 80/443. The public Gateway owns these two NodePorts; keep Traefik and `servicelb` disabled and do not allocate either port to another Service.
 
-Envoy's generated Service uses `externalTrafficPolicy: Cluster`: traffic arriving at `kube-1`'s NodePort can reach Envoy endpoints on the workers. `kube-1` is tainted and need not host an Envoy pod. Published URLs use standard HTTPS, for example `https://app.15.224.195.86.sslip.io/`.
+Envoy's generated Service uses `externalTrafficPolicy: Cluster`: traffic arriving at `kube-1`'s NodePort can reach Envoy endpoints on the workers. `kube-1` is tainted and need not host an Envoy pod. Published URLs use standard HTTPS, for example `https://app.bxota.com/`. The internal Gateway has no NodePort: its Envoy Service is ClusterIP with kube-1's Tailscale IP as `externalIP` (`platform/networking/35-internal-gateway.yaml`).
 
 ## Clean-cluster GitOps bootstrap
 
@@ -21,8 +21,8 @@ The parent Argo CD Application owns `platform/networking` and lets the child App
 | `-3` | Controller namespaces |
 | `-2` | Envoy Gateway Application, including Gateway API and Envoy Gateway CRDs |
 | `-1` | cert-manager Application, including its CRDs and enabled Gateway API support |
-| `0` | EnvoyProxy, GatewayClass, and both ClusterIssuers |
-| `1` | Public Gateway and all four Certificates |
+| `0` | Both EnvoyProxies and GatewayClasses (public, internal), both ClusterIssuers |
+| `1` | Public and internal Gateways, both Certificates |
 
 The section-3 parent must assess child Application health and wait for each controller release to finish before advancing its wave; merely creating a child Application does not mean its CRDs are installed. Gateway API CRDs must be present **before cert-manager starts**, because it discovers Gateway API support at startup.
 
@@ -42,10 +42,9 @@ kubectl -n cert-manager rollout status deployment/cert-manager --timeout=2m
 
 ```bash
 export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
-PUBLIC_IP=15.224.195.86
 
 kubectl get gatewayclass public-envoy
-kubectl -n envoy-gateway-system get gateway public-gateway -o wide
+kubectl -n envoy-gateway-system get gateway -o wide   # public-gateway and internal-gateway
 kubectl -n envoy-gateway-system describe gateway public-gateway
 kubectl -n envoy-gateway-system get svc -l gateway.envoyproxy.io/owning-gateway-name=public-gateway \
   -o custom-columns=NAME:.metadata.name,TYPE:.spec.type,POLICY:.spec.externalTrafficPolicy,PORTS:.spec.ports[*].port,NODEPORTS:.spec.ports[*].nodePort
@@ -54,27 +53,30 @@ kubectl -n argocd get applications.argoproj.io
 
 The generated Service must show type `NodePort`, policy `Cluster`, service ports `80,443`, and NodePorts `80,443`. After certificate issuance converges, the Gateway must report `Programmed=True`. Its `https` listener terminates TLS and accepts routes from all namespaces, so application namespaces do **not** require a `ReferenceGrant`.
 
-## Public route contract
+## Route contract
 
-Each owning section creates exactly one `gateway.networking.k8s.io/v1` `HTTPRoute` for its row after its Service is available. This runbook deliberately creates no routes: sections 3–6 own those manifests.
+Each owning section creates exactly one `gateway.networking.k8s.io/v1` `HTTPRoute` for its row after its Service is available. This runbook deliberately creates no user routes: the owning sections and the app chart hold those manifests.
 
-| Consumer | Hostname | Namespace | Service / port |
+| Consumer | Hostname | Gateway | Namespace |
 | --- | --- | --- | --- |
-| Laravel | app.15.224.195.86.sslip.io | app | laravel:80 |
-| Headlamp | headlamp.15.224.195.86.sslip.io | headlamp | headlamp:80 |
-| Grafana | grafana.15.224.195.86.sslip.io | monitoring | kube-prometheus-stack-grafana:80 |
-| Argo CD | argocd.15.224.195.86.sslip.io | argocd | argocd-server:80 |
+| Laravel (prod) | app.bxota.com | public-gateway | app |
+| Laravel (stage) | app-stage.bxota.com | internal-gateway | app-stage |
+| Headlamp | headlamp.bxota.com | internal-gateway | headlamp |
+| Grafana | grafana.bxota.com | internal-gateway | monitoring |
+| Argo CD | argocd.bxota.com | internal-gateway | argocd |
+| Dex | dex.bxota.com | internal-gateway | identity |
+| Keycloak | keycloak.bxota.com | internal-gateway | identity |
 
-Every route must use its row's hostname and this exact parent reference:
+Every route uses its row's hostname and this parent reference, with the row's Gateway:
 
 ```yaml
 parentRefs:
-  - name: public-gateway
+  - name: public-gateway   # or internal-gateway
     namespace: envoy-gateway-system
     sectionName: https
 ```
 
-The rest of each `HTTPRoute` selects that hostname and forwards to the Service and port shown above. Do not attach these user routes to the HTTP listener; cert-manager owns the temporary HTTP-01 solver routes there.
+`internal-gateway` only accepts routes from the namespaces listed in its listener selector (`monitoring`, `headlamp`, `argocd`, `identity`, `app-stage`); a new internal consumer must be added there. Do not attach user routes to the public HTTP listener; it only redirects to HTTPS (`32-https-redirect.yaml`) and carries cert-manager's temporary HTTP-01 solver routes.
 
 ## Reconcile and inspect staging TLS
 
@@ -94,13 +96,12 @@ kubectl -n envoy-gateway-system get orders.acme.cert-manager.io,challenges.acme.
 kubectl get httproute -A
 ```
 
-Each Certificate should become `Ready=True`; inspect `describe certificate`, then its associated Order and Challenge when it does not. Inspect the Gateway listener status for listener or reference errors, and inspect each HTTPRoute's `Accepted` and `ResolvedRefs` conditions after its owning section supplies it.
+Both Certificates (`app-certificate`, `internal-certificate`) should become `Ready=True`; inspect `describe certificate`, then its associated Order and Challenge when it does not. Inspect the Gateway listener status for listener or reference errors, and inspect each HTTPRoute's `Accepted` and `ResolvedRefs` conditions after its owning section supplies it.
 
 Validate staging connectivity only after the Laravel HTTPRoute exists. `--insecure` is **staging-only**, because Let's Encrypt staging certificates are intentionally untrusted:
 
 ```bash
-PUBLIC_IP=15.224.195.86
-curl --insecure -I --resolve "app.$PUBLIC_IP.sslip.io:443:$PUBLIC_IP" "https://app.$PUBLIC_IP.sslip.io/"
+curl --insecure -I https://app.bxota.com/
 ```
 
 The expected Laravel response is `200`, `301`, or `302`. A staging Certificate may show an untrusted browser chain; that is expected for Let's Encrypt staging and must not be used as production acceptance.
@@ -114,13 +115,14 @@ git add platform/networking/kustomization.yaml
 git commit -m "feat: promote public TLS certificates to letsencrypt production"
 ```
 
-After Argo CD reconciles, repeat the Gateway, Certificate, Order, Challenge, and HTTPRoute inspections above and wait for all four Certificates to become `Ready=True`. Verify production with trusted TLS checks:
+After Argo CD reconciles, repeat the Gateway, Certificate, Order, Challenge, and HTTPRoute inspections above and wait for both Certificates to become `Ready=True`. Verify production with trusted TLS checks:
 
 ```bash
-PUBLIC_IP=15.224.195.86
-curl -I --resolve "app.$PUBLIC_IP.sslip.io:443:$PUBLIC_IP" "https://app.$PUBLIC_IP.sslip.io/"
-openssl s_client -connect "$PUBLIC_IP:443" -servername "app.$PUBLIC_IP.sslip.io" \
-  -verify_hostname "app.$PUBLIC_IP.sslip.io" -verify_return_error </dev/null
+curl -I https://app.bxota.com/
+openssl s_client -connect app.bxota.com:443 -servername app.bxota.com \
+  -verify_hostname app.bxota.com -verify_return_error </dev/null
+# internal names: from a machine on the tailnet
+curl -I https://argocd.bxota.com/
 ```
 
 Production acceptance requires the expected HTTP status and OpenSSL output containing `Verify return code: 0 (ok)`; never use `--insecure` for this check.
