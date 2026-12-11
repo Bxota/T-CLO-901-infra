@@ -39,6 +39,10 @@ jobs:
           promtool check rules /tmp/rule-*.yml
       - name: Check dashboards
         run: scripts/check-dashboards.sh
+      - name: Check Keycloak theme wiring
+        run: scripts/check-keycloak-theme.sh
+      - name: Render the Keycloak theme pages
+        run: scripts/preview-keycloak-theme.sh --check
       - name: Check rendered memory budgets and placement
         run: python3 scripts/check-memory-resources.py
       - name: Test node memory alert

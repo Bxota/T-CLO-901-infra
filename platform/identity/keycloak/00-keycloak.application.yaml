@@ -53,9 +53,27 @@ spec:
           - name: realm-config
             secret:
               secretName: keycloak-realm-config
+          - name: theme
+            configMap:
+              name: keycloak-theme-kubequest2
+              items:
+                - { key: theme.properties, path: login/theme.properties }
+                - { key: kubequest2.css, path: login/resources/css/kubequest2.css }
+                - { key: favicon.svg, path: login/resources/img/favicon.svg }
+                - { key: epitech.svg, path: login/resources/img/epitech.svg }
+                - { key: messages_fr.properties, path: login/messages/messages_fr.properties }
+                - { key: template.ftl, path: login/template.ftl }
+                - { key: login-reset-password.ftl, path: login/login-reset-password.ftl }
+                - { key: error.ftl, path: login/error.ftl }
+                - { key: kubequest2.js, path: login/resources/js/kubequest2.js }
+                - { key: inter-latin.woff2, path: login/resources/fonts/inter-latin.woff2 }
+                - { key: Inter-OFL.txt, path: login/resources/fonts/Inter-OFL.txt }
         extraVolumeMounts: |
           - name: realm-config
             mountPath: /opt/keycloak/data/import
+            readOnly: true
+          - name: theme
+            mountPath: /opt/keycloak/themes/kubequest2
             readOnly: true
   destination:
     server: https://kubernetes.default.svc
