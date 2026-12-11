@@ -46,13 +46,14 @@ Expected: a JSON list of namespace names including at least `monitoring`, `headl
 
 ## Reach Grafana and Headlamp
 
+Both are on `internal-gateway`: run this from a machine on the tailnet.
+
 ```bash
-PUBLIC_IP=15.224.195.86
-curl -I --resolve "grafana.$PUBLIC_IP.sslip.io:443:$PUBLIC_IP" "https://grafana.$PUBLIC_IP.sslip.io/"
-curl -I --resolve "headlamp.$PUBLIC_IP.sslip.io:443:$PUBLIC_IP" "https://headlamp.$PUBLIC_IP.sslip.io/"
+curl -I https://grafana.bxota.com/
+curl -I https://headlamp.bxota.com/
 ```
 
-Expected: `200` from both once the production ClusterIssuer is in use (spec 2); expect the staging-only `--insecure` flag if spec 2's promotion has not happened yet, matching the networking runbook's staging-vs-production guidance.
+Expected: a `200` or a redirect to the Dex login (`302`) from both, with a trusted certificate (no `--insecure`: the production ClusterIssuer is in use).
 
 Grafana's admin password:
 
