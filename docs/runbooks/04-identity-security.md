@@ -34,10 +34,10 @@
 browser / kubelogin ──► tool (Argo CD, Grafana, Headlamp, kubectl)
                          │  OIDC, client id = argocd | grafana | headlamp | kubernetes
                          ▼
-                 Dex  https://dex.15.224.195.86.sslip.io
+                 Dex  https://dex.bxota.com
                          │  OIDC connector "keycloak", client id = dex
                          ▼
-             Keycloak  https://keycloak.15.224.195.86.sslip.io/realms/kubequest2
+             Keycloak  https://keycloak.bxota.com/realms/kubequest2
                          users, passwords, groups
 ```
 
@@ -66,7 +66,7 @@ Their passwords are the ones in `kubequest2-realm.json.j2`, with `temporary: fal
 
 If durable self-service accounts ever become a requirement, giving Keycloak a PostgreSQL is a platform change, not a runbook step.
 
-The Keycloak admin console is at `https://keycloak.15.224.195.86.sslip.io/admin/`, user `admin`, password in Secret `identity/keycloak-admin`:
+The Keycloak admin console is at `https://keycloak.bxota.com/admin/`, user `admin`, password in Secret `identity/keycloak-admin`:
 
 ```bash
 kubectl -n identity get secret keycloak-admin -o jsonpath='{.data.password}' | base64 -d; echo
@@ -125,16 +125,16 @@ The realm export is a SealedSecret whose plaintext contains Keycloak's `dex` cli
    jq -e . /tmp/kubequest2-realm.json >/dev/null
    kubectl create secret generic keycloak-realm-config --namespace identity --from-file=kubequest2-realm.json=/tmp/kubequest2-realm.json --dry-run=client -o yaml \
      | kubeseal --cert sealed-secrets/pub-cert.pem --format yaml > platform/identity/sealed/keycloak-realm-config.sealedsecret.yaml
-   yq -i '.metadata.annotations["argocd.argoproj.io/sync-wave"] = "-1" | .metadata.annotations["argocd.argoproj.io/sync-options"] = "SkipDryRunOnMissingResource=true"' platform/identity/sealed/keycloak-realm-config.sealedsecret.yaml
+   yq -i '.metadata.annotations["argocd.argoproj.io/sync-wave"] = "-1" | .metadata.annotations["argocd.argoproj.io/sync-options"] = "SkipDryRunOnMissingResource=true" | .metadata.annotations["sealedsecrets.bitnami.com/managed"] = "true" | .spec.template.type = "Opaque"' platform/identity/sealed/keycloak-realm-config.sealedsecret.yaml
    rm -f /tmp/kubequest2-realm.json; unset DEX_CLIENT_SECRET
    git diff --cached | grep -c 'kind: Secret$'   # must print 0 after staging
    ```
 
-4. Commit the sealed file in the same PR. After the platform tag is pinned and synced, restart Keycloak so it re-imports:
+4. Commit the sealed file in the same PR. After the platform tag is pinned and synced, restart Keycloak so it re-imports. The StatefulSet is `OnDelete`: `rollout restart` only changes the template and `rollout status` refuses this strategy, so delete the pod:
 
    ```bash
-   sudo k3s kubectl -n identity rollout restart statefulset/keycloak-keycloakx
-   sudo k3s kubectl -n identity rollout status statefulset/keycloak-keycloakx --timeout=5m
+   sudo k3s kubectl -n identity delete pod keycloak-keycloakx-0
+   sudo k3s kubectl -n identity wait --for=condition=Ready pod/keycloak-keycloakx-0 --timeout=5m
    ```
 
    With `--import-realm`, Keycloak only imports a realm that does not exist yet; on this ephemeral setup every start is a fresh import, which is why the restart is enough.
@@ -176,8 +176,8 @@ export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
 kubectl -n identity get pods
 kubectl -n identity get secret keycloak-admin keycloak-realm-config dex-config grafana-dex-client headlamp-dex-client
 kubectl -n argocd get secret argocd-dex-client
-curl -fsS https://keycloak.15.224.195.86.sslip.io/realms/kubequest2/.well-known/openid-configuration | head -c 200; echo
-curl -fsS https://dex.15.224.195.86.sslip.io/.well-known/openid-configuration | head -c 200; echo
+curl -fsS https://keycloak.bxota.com/realms/kubequest2/.well-known/openid-configuration | head -c 200; echo
+curl -fsS https://dex.bxota.com/.well-known/openid-configuration | head -c 200; echo
 grep -o 'oidc-[a-z-]*=[^ ]*' /etc/systemd/system/k3s.service
 kubectl -n argocd get configmap argocd-cm -o jsonpath='{.data.admin\.enabled}{"\n"}{.data.oidc\.config}'
 kubectl get clusterrolebinding oidc-platform-admin oidc-developer oidc-viewer
@@ -212,7 +212,7 @@ kubectl config set-credentials oidc \
   --exec-command=kubectl \
   --exec-arg=oidc-login \
   --exec-arg=get-token \
-  --exec-arg=--oidc-issuer-url=https://dex.15.224.195.86.sslip.io \
+  --exec-arg=--oidc-issuer-url=https://dex.bxota.com \
   --exec-arg=--oidc-client-id=kubernetes \
   --exec-arg=--oidc-extra-scope=email \
   --exec-arg=--oidc-extra-scope=groups \
@@ -260,10 +260,10 @@ Workstation variant, **not enabled today**: it needs inbound TCP 6443 on the `ku
 
 | Tool | URL | What to show |
 | --- | --- | --- |
-| Argo CD | `https://argocd.15.224.195.86.sslip.io` | Only a "Log in via Dex" button, no username form. `alice-admin` has every action; `bob-dev` can sync but not create or delete Applications; `carol-view` sees everything read-only, `Sync` is refused. `admin` password login fails |
-| Grafana | `https://grafana.15.224.195.86.sslip.io` | Redirect straight to Dex. `alice-admin` lands as Grafana Admin (Administration menu visible), `bob-dev` as Editor, `carol-view` as Viewer |
-| Headlamp | `https://headlamp.15.224.195.86.sslip.io` | "Sign in" goes to Dex. `carol-view` can list but the Delete action is refused by the API (Headlamp uses the user's own token) |
-| Keycloak | `https://keycloak.15.224.195.86.sslip.io/admin/` | Realm `kubequest2`, Groups, Users, client `dex`. Show that it is config, not clicks: the same content is in `kubequest2-realm.json.j2` |
+| Argo CD | `https://argocd.bxota.com` | Only a "Log in via Dex" button, no username form. `alice-admin` has every action; `bob-dev` can sync but not create or delete Applications; `carol-view` sees everything read-only, `Sync` is refused. `admin` password login fails |
+| Grafana | `https://grafana.bxota.com` | Redirect straight to Dex. `alice-admin` lands as Grafana Admin (Administration menu visible), `bob-dev` as Editor, `carol-view` as Viewer |
+| Headlamp | `https://headlamp.bxota.com` | "Sign in" goes to Dex. `carol-view` can list but the Delete action is refused by the API (Headlamp uses the user's own token) |
+| Keycloak | `https://keycloak.bxota.com/admin/` | Realm `kubequest2`, Groups, Users, client `dex`. Show that it is config, not clicks: the same content is in `kubequest2-realm.json.j2` |
 
 Use a private browser window per user, or log out of Keycloak between users: Dex and Keycloak keep a session, so a second tool login reuses the previous identity.
 
@@ -313,10 +313,10 @@ The policy does not apply outside `app` and `app-stage` (`matchConditions`), so 
 - **Keycloak login says invalid credentials for a demo user.** State is ephemeral; the only valid password is the one in the realm template. Anything changed via the UI was lost at the last restart.
 - **Dex shows "failed to connect to keycloak" / CrashLoop.** Keycloak is not Ready yet or its discovery URL is unreachable from the pod. `kubectl -n identity logs deploy/dex`, then `curl` the realm's `.well-known` from `kube-1`. Dex restarts on its own once Keycloak answers.
 - **Dex "invalid client secret" from Keycloak.** `dex-config` and `keycloak-realm-config` were generated at different times. Both must come from the same run: either the SealedSecrets pair in Git or the same execution of `identity-bootstrap.yml`. Never mix a sealed one with a regenerated one.
-- **Token accepted by Dex but `kubectl` says Unauthorized.** Check the six `oidc-*` flags in `/etc/systemd/system/k3s.service` and that the API server can reach `https://dex.15.224.195.86.sslip.io` from `kube-1`. `journalctl -u k3s | grep -i oidc` shows the verification error.
+- **Token accepted by Dex but `kubectl` says Unauthorized.** Check the six `oidc-*` flags in `/etc/systemd/system/k3s.service` and that the API server can reach `https://dex.bxota.com` from `kube-1`. `journalctl -u k3s | grep -i oidc` shows the verification error.
 - **`kubectl auth whoami` shows no `oidc:<group>` entry.** The token lacks the `groups` claim: check the two `--oidc-extra-scope` args, and in Keycloak that the `groups` client scope is a default scope of the `dex` client (it is in the template).
 - **Argo CD still shows the username/password form.** `identity-bootstrap.yml` has not patched `argocd-cm`, or `argocd-server` was not restarted. Re-run the play; it is idempotent on this part.
-- **Grafana "login.OAuthLogin(NewTransportWithCode)" error.** Redirect URI mismatch: Grafana's `root_url` must be exactly `https://grafana.15.224.195.86.sslip.io` and Dex's `grafana` client must list `/login/generic_oauth` under it.
+- **Grafana "login.OAuthLogin(NewTransportWithCode)" error.** Redirect URI mismatch: Grafana's `root_url` must be exactly `https://grafana.bxota.com` and Dex's `grafana` client must list `/login/generic_oauth` under it.
 - **Headlamp signs in but every list is Forbidden.** Kubernetes RBAC, not Headlamp: the user's groups have no binding. Check `kubectl auth whoami` for the same user through kubelogin.
 - **A legitimate pod is refused in `app-stage`.** Read the exact CEL message; the usual case is a vendor image not yet mirrored under `ghcr.io/bxota/`.
 
